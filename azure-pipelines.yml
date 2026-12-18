@@ -1,0 +1,43 @@
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+- checkout: self
+  fetchDepth: 0
+- bash: |
+    set -euo pipefail
+    curl -fsSL 'https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse' -o /tmp/jdk.tar.gz
+    mkdir -p "$(Agent.TempDirectory)/jdk"
+    tar -xzf /tmp/jdk.tar.gz -C "$(Agent.TempDirectory)/jdk" --strip-components=1
+    echo "##vso[task.setvariable variable=JAVA_HOME]$(Agent.TempDirectory)/jdk"
+    echo "##vso[task.prependpath]$(Agent.TempDirectory)/jdk/bin"
+  displayName: Instalar Java 25
+- bash: |
+    set -euo pipefail
+    git clone https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git /tmp/rtc-regular
+    git -C /tmp/rtc-regular checkout 0d4b073da96db8d015e50736d1552bbc7623224e
+    cp -R /tmp/rtc-regular/flyway ./flyway
+    mkdir -p calculadora/db
+    chmod +x mvnw
+    ./mvnw --batch-mode --errors flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf
+    ./mvnw --batch-mode --errors clean package
+  displayName: Gerar banco, testar e compilar
+- bash: |
+    set -euo pipefail
+    out="$(Build.ArtifactStagingDirectory)/rtc"
+    mkdir -p "$out/calculadora/db"
+    cp target/api-simples-nacional.jar "$out/"
+    cp calculadora/db/calculadora-pro.db "$out/calculadora/db/"
+    cp LICENSE "$out/"
+    version=$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)
+    dbversion=$(python3 -c 'import sqlite3; c=sqlite3.connect("calculadora/db/calculadora-pro.db"); print(c.execute("select version from flyway_schema_history where success=1 and version is not null order by installed_rank desc limit 1").fetchone()[0])')
+    printf 'repository=%s\ncommit=%s\napplication_version=%s\ndatabase_version=%s\nbuild_id=%s\n' "$(Build.Repository.Uri)" "$(Build.SourceVersion)" "$version" "$dbversion" "$(Build.BuildId)" > "$out/manifest.txt"
+    echo "database_source_commit=0d4b073da96db8d015e50736d1552bbc7623224e" >> "$out/manifest.txt"
+    (cd "$out" && sha256sum api-simples-nacional.jar calculadora/db/calculadora-pro.db LICENSE > SHA256SUMS)
+  displayName: Preparar pacote rastreÃ¡vel
+- publish: $(Build.ArtifactStagingDirectory)/rtc
+  artifact: rtc-simples-nacional
+  displayName: Publicar artefato
